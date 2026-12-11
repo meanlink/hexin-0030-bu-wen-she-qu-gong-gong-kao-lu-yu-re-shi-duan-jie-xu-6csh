@@ -83,3 +83,24 @@ class HandoffIn(BaseModel):
 
 class SignIn(BaseModel):
     note: Note
+
+
+DispatchState = Literal["pending", "decided"]
+
+
+class DispatchIn(BaseModel):
+    work_day: date
+    first_handoff: int = Field(gt=0)
+    second_handoff: int = Field(gt=0)
+    first_estimate_min: int = Field(ge=1, le=90)
+    second_estimate_min: int = Field(ge=1, le=90)
+
+    @model_validator(mode="after")
+    def validate_pair(self):
+        if self.first_handoff == self.second_handoff:
+            raise ValueError("A dispatch needs two distinct handover forms")
+        return self
+
+
+class DispatchSignIn(BaseModel):
+    note: Note

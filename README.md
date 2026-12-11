@@ -39,6 +39,18 @@ docker compose exec -T backend python -m scripts.seed_demo
 - 余温记录使用 `POST /bakes/{id}/readings`，接受前场结束后的读数并保留记录人。跨班接续使用 `POST /handoffs`，两个预约必须同炉同日且中间无别的预约。
 - `GET /handoffs/{id}` 读取估算、班次与签字。`POST /handoffs/{id}/sign` 再次核对前后预约及其间隙，由管理员签发。签发后窗口禁止插入烤制预约，接班预约不能取消。
 
+## 周末双炉帮手派单
+
+周末两台炉同时开烤、各有接班人，但只有一名帮手能提前到场跟炉。派单把帮手固定到其中一台炉替接班人盯到温，规则全部落在各自的校准记录与交班单上：
+
+1. 班长为两台炉各申请一张交班单（`POST /handoffs`），worker 各自算出预热估算、单状态进入 `ready`。
+2. 操作员用 `POST /helper-dispatches` 把两张单送进同一派单批次，并在单上写明本炉交班估时。两盘、五盘、八盘三档各自核对：估时与本炉同档校准试验的实测平均相差不得超过 1 分钟，否则整批拒绝（故事里实测平均 42 分钟、单上写 37 分钟即被拒）。
+3. 晚到温以**本炉同档实测平均时间**为界，只统计更晚的校准场次：先比晚到场次数量，场次相同再比这几场的平均拖延分钟。一台半数场次晚 3 分钟、另一台八场（32 条里 1 条）才晚一次却晚 14 分钟时，仍按场次多者派单。
+4. 管理员用 `POST /helper-dispatches/{id}/sign` 签字。批次行锁与固定炉号加锁顺序保证两位管理员同时签字得到同一个去向；签字回音丢失后凭原单号重试，不重新决策、不更换帮手去向。
+5. 签字后两张交班单都写入 `helper_assigned_oven` 与估时。`GET /helper-dispatches/{id}`、`GET /helper-dispatches?work_day=...` 和 `GET /handoffs/{id}/helper-dispatch` 都能从任意一张单查到去向与缘由；`GET /handoffs/{id}` 也直接带出 `helper_oven`、`dispatch_ref` 与 `helper_reason_code`。
+
+每炉 96 次校准（两盘、五盘、八盘各 32 次）下，建批次、签字与各查询均在 800 毫秒内完成（实测个位数毫秒，见 `backend/tests/test_performance.py`）。派单批次的表结构在 `migrations/050_helper_dispatch.sql`，决策规则在 `domain/helper_dispatch.py`，事务与并发签字在 `domain/helper_dispatch_store.py`。
+
 ## 模型与时间口径
 
 数值时间是工作日当地时间自午夜起的分钟数，区间左闭右开。当前炉位工作日前最多 300 条校准试验进入样本。至少需要 36 条跨四日的记录。候选输入为目标温度与余温差、余温、室温、目标温度、托盘数和相邻预约间隔。互信息选择三个变量，用标准化后的变量拟合 Ridge，正则系数 2。按时间切分前 80% 和后 20% 计算 MAE，再对全量拟合。固定随机种子 30，返回预测分钟、入选特征、MAE 和 SHA-256。可行开始时间取前场结束加清场时长、接班开始和读数时刻中的最晚者。估算开始早于此边界时保存阻断状态。
